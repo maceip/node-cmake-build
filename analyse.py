@@ -34,7 +34,7 @@ generator_default_variables = {
 
 class AnalysisEncoder(json.JSONEncoder):
     def default(self, data):
-        if type(data) == set:
+        if isinstance(data, set):
             data = list(data)
             return data
 
@@ -73,7 +73,7 @@ def unqualify_path(path, working_directory):
 
 def normalize_target_paths(targets, work_dir):
     new_targets = {}
-    for key, value in targets.iteritems():
+    for key, value in targets.items():
         # First, turn aboslute paths in dependencies/original_dependencies
         # into relative paths from the nodesrc directory
         if 'dependencies' in value:
@@ -95,7 +95,7 @@ def analyze(targets):
     interface_libraries   = set()
     all_generated_sources = set()
 
-    for name, target in targets.iteritems():
+    for name, target in targets.items():
         for action in target.get('actions', []):
             if action.get('process_outputs_as_sources', False):
                 for output in action.get('outputs', []):

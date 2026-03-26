@@ -1,9 +1,8 @@
-from __future__ import print_function
-
 import os
 import json
 
 from collections import defaultdict
+from functools import reduce
 
 import gyp.xcode_emulation
 import gyp.msvs_emulation
@@ -13,7 +12,7 @@ ANALYSIS_FILE = 'gyp_analysis.json'
 CONFIGURATIONS = {'Debug', 'Release'}
 KNOWN_TARGET_TYPES = {'shared_library', 'static_library', 'executable', 'none'}
 SOURCE_CATEGORIES = {
-    'c':  {'.c'},
+    'c':  {'.c', '.S'},
     'cc': {'.cc', '.cpp', '.cxx'},
 }
 GENERATED = '${CMAKE_BINARY_DIR}/ncg_generated'
@@ -50,11 +49,11 @@ class Properties(object):
         return flags
 
     @staticmethod
-    def defines(self, configuration_name, configuration):
+    def defines(configuration_name, configuration):
         return configuration.get('defines', [])
 
     @staticmethod
-    def include_dirs(self, configuration_name, configuration):
+    def include_dirs(configuration_name, configuration):
         return configuration.get('include_dirs', [])
 
 class EmulatedProperties(object):
@@ -105,7 +104,6 @@ class Writer(object):
         self._indent_level = 0
 
     def _write(self, *args, **kwargs):
-        indentation = ''.join(' ' for i in range(self._indent_level))
         print(*args, file=self._file, **kwargs)
 
     def _exposure(self, unqualified_name, property_name):
@@ -113,7 +111,8 @@ class Writer(object):
             return ''
         if unqualified_name in self._interfaces:
             return ' INTERFACE'
-        if property_name in {'target_link_libraries'}:
+        if property_name in {'target_link_libraries',
+                             'target_include_directories'}:
             return ' PUBLIC'
         return ' PRIVATE'
 
@@ -201,6 +200,7 @@ class Writer(object):
             self._write('    {} {}'.format(unqualified_name, lib_type))
         else:
             self._write('    {}'.format(unqualified_name))
+        self._write('    {}/dummy.cc'.format(GENERATED))
         for category in source_categories:
             self._write('    $<TARGET_OBJECTS:{}-{}>'.format(unqualified_name,
                 category))
@@ -229,19 +229,13 @@ def get_sources_properties_by_category(platform, target, sources):
 
     for source in sources:
         extension = os.path.splitext(source)[1]
-        for category, extensions in SOURCE_CATEGORIES.iteritems():
+        for category, extensions in SOURCE_CATEGORIES.items():
             if extension in extensions:
                 result[category][0].add(source)
     for category in SOURCE_CATEGORIES:
-        if len(result[category][0]):
-            for source in sources:
-                extension = os.path.splitext(source)[1]
-                if extension == '.h':
-                    result[category][0].add(source)
-    for category in SOURCE_CATEGORIES:
         result[category][1] = get_properties_factory(platform, target, category)
 
-    return { category: value for category, value in result.iteritems() \
+    return { category: value for category, value in result.items() \
                                                              if len(value[0]) }
 
 def generate_config_properties(writer,
@@ -259,33 +253,33 @@ def generate_config_properties(writer,
 
     flattened_properties = {
         name: general_properties + properties \
-                        for name, properties in specific_properties.iteritems()
+                        for name, properties in specific_properties.items()
     }
 
     if reorderable:
-        common_properties = [set(properties) for properties in flattened_properties.itervalues()]
+        common_properties = [set(properties) for properties in flattened_properties.values()]
         common_properties = reduce(set.intersection, common_properties)
         writer.properties(cmake_name, target_name, common_properties)
-        for configuration_name, properties in specific_properties.iteritems():
+        for configuration_name, properties in specific_properties.items():
             properties = set(properties) - common_properties
             writer.configuration_properties(cmake_name,
                                             target_name,
                                             configuration_name,
                                             properties)
     else:
-        all_properties = flattened_properties.itervalues()
+        all_properties = iter(flattened_properties.values())
         first_properties = next(all_properties)
         if all([first_properties == properties for properties in all_properties]):
             writer.properties(cmake_name, target_name, first_properties)
         else:
             writer.properties(cmake_name, target_name, general_properties)
-            for configuration_name, properties in sorted(specific_properties.iteritems()):
+            for configuration_name, properties in sorted(specific_properties.items()):
                 writer.configuration_properties(cmake_name,
                                                 target_name,
                                                 configuration_name,
                                                 properties)
 
-def generate_target(platform, name, target, analysis, all_targets):
+def generate_target(platform, name, target, analysis, all_targets, all_targets_data):
     unqualified_name = unqualify_name(name)
     path             = os.path.dirname(name.split(':')[0])
 
@@ -319,8 +313,10 @@ def generate_target(platform, name, target, analysis, all_targets):
 
             all_dependencies.append(unqualified_depedency)
 
+            dep_target = all_targets_data.get(d, {})
             if d in analysis['generated_libraries'] or \
-                                                  d in analysis['executables']:
+               d in analysis['executables'] or \
+               dep_target.get('type') == 'none':
                 nonlink_dependencies.append(unqualified_depedency)
             else:
                 link_dependencies.append(unqualified_depedency)
@@ -337,7 +333,9 @@ def generate_target(platform, name, target, analysis, all_targets):
             target_type = 'executable'
 
         if name in analysis['generated_libraries']:
-            writer.custom_target(unqualified_name, sources, [])
+            writer.custom_target(unqualified_name, sources, all_dependencies)
+        elif target['type'] == 'none' and name not in analysis['interface_libraries']:
+            writer.custom_target(unqualified_name, sources, all_dependencies)
         elif name in analysis['interface_libraries']:
             if len(sources) > 0:
                 action_target = '{}-{}'.format(unqualified_name, 'actions')
@@ -372,9 +370,15 @@ def generate_target(platform, name, target, analysis, all_targets):
 
             writer.properties('add_dependencies', unqualified_name, nonlink_dependencies)
         elif target_type:
+            generated_headers = set(s for s in sources if s.endswith('.h') and
+                                    s.startswith(GENERATED))
             sources_properties_by_category = get_sources_properties_by_category(platform, target, sources)
-            for category, sources_properties in sources_properties_by_category.iteritems():
+            added_gen_headers = False
+            for category, sources_properties in sources_properties_by_category.items():
                 sources, properties = sources_properties
+                if not added_gen_headers and generated_headers:
+                    sources = sources | generated_headers
+                    added_gen_headers = True
                 if len(sources) == 0:
                     continue
 
@@ -403,6 +407,10 @@ def generate_target(platform, name, target, analysis, all_targets):
                 writer.properties('add_dependencies',
                                   '{}-{}'.format(unqualified_name, category),
                                   nonlink_dependencies)
+                for dep in link_dependencies:
+                    writer.properties('target_include_directories',
+                                      '{}-{}'.format(unqualified_name, category),
+                                      ['$<$<TARGET_EXISTS:{0}>:$<TARGET_PROPERTY:{0},INTERFACE_INCLUDE_DIRECTORIES>>'.format(dep)])
 
             for copy in target.get('copies', []):
                 writer.copies(copy['destination'], copy['files'])
@@ -411,11 +419,26 @@ def generate_target(platform, name, target, analysis, all_targets):
                           library_type,
                           unqualified_name,
                           sources_properties_by_category.keys())
+            for category in sources_properties_by_category.keys():
+                writer.properties('target_link_libraries',
+                                  unqualified_name,
+                                  ['{}-{}'.format(unqualified_name, category)])
 
+            def _fixup_link_flag(flag):
+                # GYP uses PRODUCT_DIR/../../ to reference source-relative
+                # paths; in CMake this is just CMAKE_SOURCE_DIR/
+                flag = flag.replace(
+                    '${CMAKE_CURRENT_BINARY_DIR}/../../',
+                    '${CMAKE_SOURCE_DIR}/')
+                return flag
+            def _link_props(_, target):
+                libs = [l for l in target.get('libraries', []) if not l.endswith('.o')]
+                ldflags = [l for l in target.get('ldflags', []) if not l.endswith('.o')]
+                return link_dependencies + [_fixup_link_flag(l) for l in libs + ldflags]
             generate_config_properties(writer,
                                        unqualified_name,
                                        target,
-                                       lambda _, target: link_dependencies + target.get('libraries', []) + target.get('ldflags', []),
+                                       _link_props,
                                        'target_link_libraries')
         writer.platform_end()
 
@@ -423,7 +446,7 @@ def generate_target(platform, name, target, analysis, all_targets):
 
 def generate_target_cmakes(platform, targets, analysis, all_targets):
     all_lists   = defaultdict(set)
-    for name, target in targets.iteritems():
+    for name, target in targets.items():
         if target['type'] not in KNOWN_TARGET_TYPES:
             raise RuntimeError('Unknown target type: {}'.format(target['type']))
 
@@ -434,7 +457,8 @@ def generate_target_cmakes(platform, targets, analysis, all_targets):
                                                   name,
                                                   target,
                                                   analysis,
-                                                  all_targets)
+                                                  all_targets,
+                                                  targets)
         if unqualified_name in all_lists[lists]:
             raise RuntimeError(
                   'Multiple targets with the same name: {} in {}'.format(lists,
@@ -442,9 +466,10 @@ def generate_target_cmakes(platform, targets, analysis, all_targets):
         all_lists[lists].add(unqualified_name)
 
     with open('CMakeLists.txt', 'w') as f:
-        print('cmake_minimum_required(VERSION 3.8)\n', file=f)
+        print('cmake_minimum_required(VERSION 3.16)\n', file=f)
+        print('project(node C CXX ASM)\n', file=f)
         print('file(WRITE {}/dummy.cc "")\n'.format(GENERATED), file=f)
-        for lists, targets in all_lists.iteritems():
+        for lists, targets in all_lists.items():
             directory = os.path.dirname(lists)
             if directory == '':
                 for target in targets:
@@ -456,7 +481,7 @@ def main():
     with open(ANALYSIS_FILE, 'r') as f:
         all_platforms = json.load(f)
         all_targets = set()
-        for platform, data in all_platforms.iteritems():
+        for platform, data in all_platforms.items():
             cmake_os = get_cmake_os(platform)
             print('Writing files for platform: {}'.format(cmake_os))
             generate_target_cmakes(cmake_os,
