@@ -116,12 +116,17 @@ class Writer(object):
             return ' PUBLIC'
         return ' PRIVATE'
 
-    def platform_start(self, platform):
+    def platform_start(self, platform, arch=None):
         self._write('if(CMAKE_SYSTEM_NAME STREQUAL {})'.format(platform))
+        if arch:
+            self._write('if(CMAKE_SYSTEM_PROCESSOR MATCHES "{}")'.format(arch))
+        self._arch = arch
         self._indent_level += 4
 
     def platform_end(self):
         self._indent_level -= 4
+        if self._arch:
+            self._write('endif()')
         self._write('endif()')
 
     def properties(self, property_name, target_name, properties):
@@ -293,7 +298,13 @@ def generate_target(platform, name, target, analysis, all_targets, all_targets_d
 
     with open(cmake, 'a') as f:
         writer = Writer(f)
-        writer.platform_start(platform)
+        arch = None
+        for conf in target.get('configurations', {}).values():
+            for flag in conf.get('cflags', []) + conf.get('cflags_c', []):
+                if flag.startswith('-march=armv'):
+                    arch = 'aarch64|arm'
+                    break
+        writer.platform_start(platform, arch)
         sources = set(target['sources'])
         for action in target.get('actions', []):
             writer.custom_command(action['inputs'],
@@ -406,7 +417,7 @@ def generate_target(platform, name, target, analysis, all_targets, all_targets_d
 
                 writer.properties('add_dependencies',
                                   '{}-{}'.format(unqualified_name, category),
-                                  nonlink_dependencies)
+                                  nonlink_dependencies + link_dependencies)
                 for dep in link_dependencies:
                     writer.properties('target_include_directories',
                                       '{}-{}'.format(unqualified_name, category),
