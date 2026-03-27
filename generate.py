@@ -464,6 +464,12 @@ def generate_target(platform, name, target, analysis, all_targets, all_targets_d
                     return True
                 if 'obj.target' in flag:
                     return True
+                # Filter -l<name> flags for libraries we build ourselves;
+                # CMake target_link_libraries handles these already
+                if flag.startswith('-l'):
+                    lib_name = flag[2:]
+                    if lib_name in all_targets:
+                        return True
                 return False
             def _link_props(_, target):
                 libs = [l for l in target.get('libraries', []) if not _skip_gyp_artifact(l)]
