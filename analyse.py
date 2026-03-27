@@ -15,6 +15,11 @@ def get_OS():
     if sys.platform == 'win32':
         return 'win32'
 
+def get_target_platform():
+    '''Return the target platform, which may differ from sys.platform
+    when cross-compiling (e.g. building for Android on Linux).'''
+    return os.environ.get('NCG_TARGET_PLATFORM', sys.platform)
+
 generator_default_variables = {
     'OS': get_OS(),
 
@@ -136,7 +141,7 @@ def GenerateOutput(names, targets, data, params):
         with open(ANALYSIS_FILE, 'r') as f:
             analysis_data = json.load(f)
 
-    analysis_data[sys.platform] = {
+    analysis_data[get_target_platform()] = {
         'targets'  : targets,
         'analysis' : analyze(targets)
     }

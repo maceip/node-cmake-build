@@ -21,6 +21,9 @@ def get_cmake_os(platform):
     if platform.startswith('linux'):
         return 'Linux'
 
+    if platform == 'android':
+        return 'Android'
+
     if platform == 'win32':
         return 'Windows'
 
@@ -159,7 +162,20 @@ class Writer(object):
         self._write('    )')
         self._write('endif()\n')
 
-    def custom_command(self, inputs, action, outputs):
+    @staticmethod
+    def _fixup_host_tool(cmd, rel_path):
+        '''When cross-compiling, replace build-dir tool references with
+        host tool paths from NCG_HOST_TOOLS_DIR.'''
+        if '${CMAKE_CURRENT_BINARY_DIR}' in cmd and \
+           cmd.endswith('${CMAKE_EXECUTABLE_SUFFIX}'):
+            tool = cmd.replace('${CMAKE_CURRENT_BINARY_DIR}/', '') \
+                      .replace('${CMAKE_EXECUTABLE_SUFFIX}', '')
+            host_path = rel_path + '/' + tool if rel_path else tool
+            return '$<IF:$<BOOL:${NCG_HOST_TOOLS_DIR}>,${NCG_HOST_TOOLS_DIR}/' + host_path + ',' + cmd + '>'
+        return cmd
+
+    def custom_command(self, inputs, action, outputs, rel_path=''):
+        action = [self._fixup_host_tool(a, rel_path) for a in action]
         self._write('add_custom_command(')
         self._write('    OUTPUT {}'.format(' '.join(outputs)))
         self._write('    DEPENDS {}'.format(' '.join(inputs)))
@@ -309,7 +325,8 @@ def generate_target(platform, name, target, analysis, all_targets, all_targets_d
         for action in target.get('actions', []):
             writer.custom_command(action['inputs'],
                                   action['action'],
-                                  action['outputs'])
+                                  action['outputs'],
+                                  path)
             sources |= set(action['outputs'])
 
         dependencies  = []
@@ -442,9 +459,15 @@ def generate_target(platform, name, target, analysis, all_targets, all_targets_d
                     '${CMAKE_CURRENT_BINARY_DIR}/../../',
                     '${CMAKE_SOURCE_DIR}/')
                 return flag
+            def _skip_gyp_artifact(flag):
+                if flag.endswith('.o'):
+                    return True
+                if 'obj.target' in flag:
+                    return True
+                return False
             def _link_props(_, target):
-                libs = [l for l in target.get('libraries', []) if not l.endswith('.o')]
-                ldflags = [l for l in target.get('ldflags', []) if not l.endswith('.o')]
+                libs = [l for l in target.get('libraries', []) if not _skip_gyp_artifact(l)]
+                ldflags = [l for l in target.get('ldflags', []) if not _skip_gyp_artifact(l)]
                 return link_dependencies + [_fixup_link_flag(l) for l in libs + ldflags]
             generate_config_properties(writer,
                                        unqualified_name,
@@ -480,6 +503,11 @@ def generate_target_cmakes(platform, targets, analysis, all_targets):
         print('cmake_minimum_required(VERSION 3.16)\n', file=f)
         print('project(node C CXX ASM)\n', file=f)
         print('file(WRITE {}/dummy.cc "")\n'.format(GENERATED), file=f)
+        print('if(CMAKE_CROSSCOMPILING)', file=f)
+        print('    if(NOT NCG_HOST_TOOLS_DIR)', file=f)
+        print('        message(FATAL_ERROR "Cross-compiling requires NCG_HOST_TOOLS_DIR pointing to a native build")', file=f)
+        print('    endif()', file=f)
+        print('endif()\n', file=f)
         for lists, targets in all_lists.items():
             directory = os.path.dirname(lists)
             if directory == '':
