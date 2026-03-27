@@ -514,6 +514,11 @@ def generate_target_cmakes(platform, targets, analysis, all_targets):
         print('        message(FATAL_ERROR "Cross-compiling requires NCG_HOST_TOOLS_DIR pointing to a native build")', file=f)
         print('    endif()', file=f)
         print('endif()\n', file=f)
+        print('if(ANDROID AND DEFINED ANDROID_NDK)', file=f)
+        print('    add_library(cpufeatures STATIC ${ANDROID_NDK}/sources/android/cpufeatures/cpu-features.c)', file=f)
+        print('    target_include_directories(cpufeatures PUBLIC ${ANDROID_NDK}/sources/android/cpufeatures)', file=f)
+        print('    link_libraries(cpufeatures)', file=f)
+        print('endif()\n', file=f)
         for lists, targets in all_lists.items():
             directory = os.path.dirname(lists)
             if directory == '':
